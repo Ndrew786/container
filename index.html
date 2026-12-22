@@ -73,7 +73,64 @@ nav a[aria-current=page]{border-color:var(--btn);background:#eaf8ea}
 </main>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script id="engine">
+// Fill one container with one loading order; returns what was left over.
+function fillOnce(t,items,turn,opt){
+  const g=opt.gap,C=[t.size[0]+g,t.size[1]+g,t.size[2]];
+  const done=[],left=[],failed=new Set();let points=[[0,0,0]],kg=0,vol=0;
+  const cap=opt.practical?t.cbm*1e9:Infinity;
+  const area=(p,s,q)=>Math.max(0,Math.min(p[0]+s[0],q.p[0]+q.s[0])-Math.max(p[0],q.p[0]))*Math.max(0,Math.min(p[1]+s[1],q.p[1]+q.s[1])-Math.max(p[1],q.p[1]));
+  for(const it of items){
+    let ok=false;const v=it.l*it.w*it.h;
+    if(!failed.has(it.i)&&it.h<=t.door[1]&&Math.min(it.l,it.w)<=t.door[0]&&kg+it.kg<=t.max&&vol+v<=cap){
+      const turns=[[it.l+g,it.w+g,it.h],[it.w+g,it.l+g,it.h]];if(turn)turns.reverse();
+      points.sort((a,b)=>a[0]-b[0]||a[2]-b[2]||a[1]-b[1]);
+      search: for(const p of points){
+        for(const s of turns){
+          if(p[0]+s[0]>C[0]||p[1]+s[1]>C[1]||p[2]+s[2]>C[2])continue;
+          if(done.some(q=>p[2]<q.p[2]+q.s[2]&&p[2]+s[2]>q.p[2]&&area(p,s,q)>0))continue;
+          if(p[2]>0){
+            const below=done.filter(q=>q.p[2]+q.s[2]===p[2]&&area(p,s,q)>0);
+            if(below.some(q=>!q.it.st)||below.reduce((a,q)=>a+area(p,s,q),0)<0.7*s[0]*s[1])continue;
+          }
+          if(!it.st&&done.some(q=>q.p[2]===p[2]+s[2]&&area(p,s,q)>0))continue;
+          done.push({p,s,it});kg+=it.kg;vol+=v;ok=true;
+          const [x,y,z]=p,[a,b,c]=s;
+          points=points.filter(o=>o!==p);
+          points.push([x+a,y,z],[x,y+b,z],[x,y,z+c],[x+a,0,z],[0,y+b,z]);
+          break search;
+        }
+      }
+    }
+    if(!ok){left.push(it);failed.add(it.i)}
+  }
+  return {done,left,kg,vol};
+}
+// Try several loading orders and keep the fullest result.
+function fill(t,items,opt){
+  const orders=[m=>m.l*m.w*m.h,m=>m.l*m.w,m=>m.h,m=>Math.max(m.l,m.w),m=>m.kg];
+  let best;
+  for(const key of orders){
+    const sorted=[...items].sort((a,b)=>key(b)-key(a)||a.i-b.i);
+    for(const turn of [false,true]){
+      const r=fillOnce(t,sorted,turn,opt);
+      if(best&&!best.left.length)return best;
+      if(!best||r.vol>best.vol||(r.vol===best.vol&&r.done.length>best.done.length))best=r;
+    }
+  }
+  return best;
+}
+function plan(t,items,opt){
+  const boxes=[];let rest=items;
+  while(rest.length){
+    const r=fill(t,rest,opt);
+    if(!r.done.length)break;
+    boxes.push(r);rest=r.left;
+  }
+  return {t,boxes,rest};
+}
+
+</script>
 <script>
 // Internal L,W,H (mm), max payload (kg), door W,H. Confirm with your shipping line.
 const TYPES=[
@@ -120,62 +177,7 @@ function render(){
     button(tr.cells[5],'Delete',()=>{if(confirm(`Delete ${m.code} from storage?`)){lib=lib.filter(x=>x!==m);changed()}});
   });
 }
-function changed(){render();save();$('out').hidden=true}
-
-// Fill one container with one loading order; returns what was left over.
-function fillOnce(t,items,turn,opt){
-  const g=opt.gap,C=[t.size[0]+g,t.size[1]+g,t.size[2]];
-  const done=[],left=[],failed=new Set();let points=[[0,0,0]],kg=0,vol=0;
-  const cap=opt.practical?t.cbm*1e9:Infinity;
-  const area=(p,s,q)=>Math.max(0,Math.min(p[0]+s[0],q.p[0]+q.s[0])-Math.max(p[0],q.p[0]))*Math.max(0,Math.min(p[1]+s[1],q.p[1]+q.s[1])-Math.max(p[1],q.p[1]));
-  for(const it of items){
-    let ok=false;const v=it.l*it.w*it.h;
-    if(!failed.has(it.i)&&it.h<=t.door[1]&&Math.min(it.l,it.w)<=t.door[0]&&kg+it.kg<=t.max&&vol+v<=cap){
-      const turns=[[it.l+g,it.w+g,it.h],[it.w+g,it.l+g,it.h]];if(turn)turns.reverse();
-      points.sort((a,b)=>a[0]-b[0]||a[2]-b[2]||a[1]-b[1]);
-      search: for(const p of points){
-        for(const s of turns){
-          if(p[0]+s[0]>C[0]||p[1]+s[1]>C[1]||p[2]+s[2]>C[2])continue;
-          if(done.some(q=>p[2]<q.p[2]+q.s[2]&&p[2]+s[2]>q.p[2]&&area(p,s,q)>0))continue;
-          if(p[2]>0){
-            const below=done.filter(q=>q.p[2]+q.s[2]===p[2]&&area(p,s,q)>0);
-            if(below.some(q=>!q.it.st)||below.reduce((a,q)=>a+area(p,s,q),0)<0.7*s[0]*s[1])continue;
-          }
-          if(!it.st&&done.some(q=>q.p[2]===p[2]+s[2]&&area(p,s,q)>0))continue;
-          done.push({p,s,it});kg+=it.kg;vol+=v;ok=true;
-          const [x,y,z]=p,[a,b,c]=s;
-          points=points.filter(o=>o!==p);
-          points.push([x+a,y,z],[x,y+b,z],[x,y,z+c],[x+a,0,z],[0,y+b,z]);
-          break search;
-        }
-      }
-    }
-    if(!ok){left.push(it);failed.add(it.i)}
-  }
-  return {done,left,kg,vol};
-}
-// Try several loading orders and keep the fullest result.
-function fill(t,items,opt){
-  const orders=[m=>m.l*m.w*m.h,m=>m.l*m.w,m=>m.h,m=>Math.max(m.l,m.w),m=>m.kg];
-  let best;
-  for(const key of orders){
-    const sorted=[...items].sort((a,b)=>key(b)-key(a)||a.i-b.i);
-    for(const turn of [false,true]){
-      const r=fillOnce(t,sorted,turn,opt);
-      if(!best||r.vol>best.vol||(r.vol===best.vol&&r.done.length>best.done.length))best=r;
-    }
-  }
-  return best;
-}
-function plan(t,items,opt){
-  const boxes=[];let rest=items;
-  while(rest.length){
-    const r=fill(t,rest,opt);
-    if(!r.done.length)break;
-    boxes.push(r);rest=r.left;
-  }
-  return {t,boxes,rest};
-}
+function changed(){stop();$('msg').textContent='';render();save();$('out').hidden=true}
 
 let renderer,scene,camera,group,yaw=-0.6,tilt=0.5,dist=0,last=null;
 try{
@@ -184,7 +186,12 @@ try{
   scene=new THREE.Scene();group=new THREE.Group();group.scale.set(0.1,0.1,0.1);scene.add(group);
   camera=new THREE.PerspectiveCamera(40,1,1,20000);
 }catch(e){$('view').textContent='Is browser me 3D nahi chal raha.'}
+let queued=false;
 function draw(){
+  if(queued)return;queued=true;
+  requestAnimationFrame(()=>{queued=false;paint()});
+}
+function paint(){
   if(!renderer||!$('view').clientWidth)return;
   const w=$('view').clientWidth,h=$('view').clientHeight;
   renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix();
@@ -203,7 +210,7 @@ function show(t,box){
   $('info').textContent=`${t.name}: ${box.done.length} machines, ${box.kg} kg, ${(box.vol/1e9).toFixed(2)} CBM. Drag to rotate, scroll to zoom.`;
   if(!group)return;
   const [L,W,H]=t.size;
-  group.clear();group.add(wire(L,H,W,0x7f949f));
+  group.children.forEach(o=>{o.geometry.dispose();o.material.dispose()});group.clear();group.add(wire(L,H,W,0x7f949f));
   box.done.forEach(q=>{
     const x=q.s[0]-box.gap,y=q.s[1]-box.gap,z=q.s[2];
     const m=new THREE.Mesh(new THREE.BoxGeometry(x,z,y),new THREE.MeshBasicMaterial({color:new THREE.Color(color(q.it.i))}));
@@ -223,7 +230,24 @@ function choose(r,card){
     $('pick').appendChild(b);
   });
   if(r.boxes.length)$('pick').firstChild.click();
-  else{$('info').textContent='No machine fits in this container.';if(group){group.clear();draw()}}
+  else{$('info').textContent='No machine fits in this container.';if(group){group.children.forEach(o=>{o.geometry.dispose();o.material.dispose()});group.clear();draw()}}
+}
+let worker;
+function stop(){if(worker){worker.terminate();worker=null}$('go').disabled=false}
+function calculate(data,done){
+  const code=$('engine').textContent+`onmessage=({data:{list,items,opt,types}})=>{
+    const single=list.map((m,i)=>types.map(t=>{
+      const n=Math.min(600,Math.floor(t.size[0]*t.size[1]*t.size[2]/(m.l*m.w*m.h)));
+      return fill(t,Array.from({length:n},()=>({...m,i})),opt).done.length;
+    }));
+    postMessage({single,plans:types.map(t=>plan(t,items,opt))});
+  };`;
+  stop();
+  worker=new Worker(URL.createObjectURL(new Blob([code],{type:'text/javascript'})));
+  worker.onmessage=e=>{stop();done(e.data)};
+  worker.onerror=()=>{stop();$('msg').textContent='Calculation failed. Please check the machine sizes.'};
+  $('go').disabled=true;$('msg').textContent='Calculating…';
+  worker.postMessage(data);
 }
 function run(){
   const list=read().map(m=>({...m,l:Math.round(m.l),w:Math.round(m.w),h:Math.round(m.h)}));
@@ -234,13 +258,10 @@ function run(){
   if(total>600){$('msg').textContent='Please load up to 600 machines at a time.';return}
   const items=list.flatMap((m,i)=>Array.from({length:m.q},()=>({...m,i})));
   const opt={gap:Math.max(0,Math.round(Number($('gap').value)||0)),practical:$('practical').checked};
-  $('result').innerHTML='';$('out').hidden=false;
-  $('single').innerHTML='<tr><th>Machine</th>'+TYPES.map(t=>`<th>${t.name}</th>`).join('')+'</tr>'+list.map((m,i)=>'<tr><td>'+esc(m.n)+'</td>'+TYPES.map(t=>{
-    const n=Math.min(600,Math.floor(t.size[0]*t.size[1]*t.size[2]/(m.l*m.w*m.h)));
-    const r=fill(t,Array.from({length:n},()=>({...m,i})),opt);
-    return `<td>${r.done.length}${r.done.length===600?'+':''}</td>`;
-  }).join('')+'</tr>').join('');
-  TYPES.map(t=>plan(t,items,opt)).forEach(r=>{
+  calculate({list,items,opt,types:TYPES},({single,plans})=>{
+  $('msg').textContent='';$('result').innerHTML='';$('out').hidden=false;
+  $('single').innerHTML='<tr><th>Machine</th>'+TYPES.map(t=>`<th>${t.name}</th>`).join('')+'</tr>'+list.map((m,i)=>'<tr><td>'+esc(m.n)+'</td>'+single[i].map(n=>`<td>${n}${n===600?'+':''}</td>`).join('')+'</tr>').join('');
+  plans.forEach(r=>{
     r.boxes.forEach(b=>b.gap=opt.gap);
     const first=r.boxes[0]?r.boxes[0].done:[];
     const mix=list.map((m,i)=>[m.n,first.filter(q=>q.it.i===i).length]).filter(x=>x[1]).map(x=>`${esc(x[0])}: ${x[1]}`).join('<br>');
@@ -250,6 +271,7 @@ function run(){
     $('result').appendChild(card);
   });
   $('result').firstChild.click();
+  });
 }
 $('go').onclick=run;
 function preview(){
@@ -272,8 +294,10 @@ $('add').onclick=()=>{
   if(!valid(m)){$('saved').textContent='Fill in code, length, width, height and weight.';return}
   put(m);['code','n','l','w','h','kg'].forEach(k=>$('f_'+k).value='');$('f_st').checked=false;changed();
 };
+const loadXlsx=()=>window.XLSX?Promise.resolve():new Promise((ok,no)=>{const x=document.createElement('script');x.src='https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';x.onload=ok;x.onerror=()=>{x.remove();no()};document.head.appendChild(x)});
 const HEAD=['Code','Name','Length (mm)','Width (mm)','Height (mm)','Weight (kg)','Stackable (yes/no)','Qty (optional)'];
-$('tpl').onclick=()=>{
+$('tpl').onclick=async()=>{
+  try{await loadXlsx()}catch(e){$('saved').textContent='Could not load the Excel tool. Check your internet.';return}
   const wb=XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([HEAD,['BM-001','Sample machine',1200,800,1000,350,'no','']]),'Machines');
   XLSX.writeFile(wb,'machines-template.xlsx');
@@ -281,6 +305,7 @@ $('tpl').onclick=()=>{
 $('up').onclick=()=>$('sheet').click();
 $('sheet').onchange=async e=>{
   try{
+    await loadXlsx();
     const wb=XLSX.read(await e.target.files[0].arrayBuffer());
     const [head,...rows]=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,blankrows:false});
     if(String(head[0]).trim().toLowerCase()!=='code'){$('saved').textContent='Please use the new template. The first column must be Code.';return}
